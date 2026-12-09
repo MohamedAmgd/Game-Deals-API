@@ -36,17 +36,34 @@ export class AppService {
       (text || '').replace(/\s+/g, ' ').trim();
     deals_list.each((_index, element) => {
       const dealPriceWrapper = $('.deal-price-wrapper', element).first();
-      const priceText = (selector: string) => {
-        const selected = dealPriceWrapper.find(selector).first().clone();
-        selected.find('.sr-only').remove();
-        return cleanText(selected.text());
+      // Older listings have no deal-price-wrapper. Keep all price fields scoped
+      // to the same offer when desktop/mobile or alternative offers coexist.
+      const priceContainer = dealPriceWrapper.length
+        ? dealPriceWrapper
+        : $(element);
+      const priceText = (...selectors: string[]) => {
+        for (const selector of selectors) {
+          const selected = priceContainer.find(selector).first().clone();
+          selected
+            .find('.sr-only, .base-price, .price-old, .discount, .code')
+            .remove();
+          const text = cleanText(selected.text());
+          if (text) {
+            return text;
+          }
+        }
+        return '';
       };
 
       const name =
         cleanText($('.game-info-title.title', element).first().text()) ||
         cleanText($('.game-info-title-wrapper', element).text());
-      const old_price = priceText('.base-price');
-      const new_price = priceText('.price');
+      const old_price = priceText('.base-price', '.price-old');
+      const new_price = priceText(
+        '.game-price-new',
+        '.price:not(.base-price):not(.price-old) .price-inner',
+        '.price:not(.base-price):not(.price-old)',
+      );
       const discount_percentage = priceText('.discount');
       const expiry_date = $('span[class="expiry label"]', element)
         .find('time')
