@@ -25,6 +25,59 @@ describe('AppService deal prices', () => {
     get.mockReset();
   });
 
+  it('extracts prices from the GG.deals markup captured on 2026-12-11', async () => {
+    respondWith(
+      listing(
+        `
+          <span class="price-box price-box-line">
+            <span class="price-wrapper d-flex lowest-recorded price-hl relative price-line-wrapper">
+              <a class="price-inner-wrapper d-flex with-labels" href="/game/the-midnight-walk/">
+                <span class="labels-inline d-flex labels-container">
+                  <span class="label label-base-price label-plain"><span class="sr-only">Regular price: </span>$29.99</span>
+                  <span class="label-discount with-tooltip label" title="Discount is based on &lt;strong&gt;Steam&lt;/strong&gt; recommended price"><span class="sr-only">Discount: </span>-73%</span>
+                </span>
+                <span class="price price-hl with-tooltip" title="Price before voucher: $7.80; Price with voucher: $7.18"><span class="sr-only">Current price: </span>~$8.07</span>
+              </a>
+            </span>
+            <span class="labels-bottom d-flex labels-container price-hl price-labels-wrapper">
+              <span class="hidden-mobile label-code copy-clipboard-action init-copyClipboard label">-8% code</span>
+              <span class="price-label label-fee hidden-md">with ~$0.89&nbsp;fee</span>
+            </span>
+          </span>
+        `,
+        'The Midnight Walk',
+      ),
+    );
+
+    expect(await service.getDeals()).toMatchObject([
+      {
+        name: 'The Midnight Walk',
+        old_price: '$29.99',
+        new_price: '~$8.07',
+        discount_percentage: '-73%',
+      },
+    ]);
+  });
+
+  it('does not take the regular price from another current-layout offer', async () => {
+    respondWith(
+      listing(`
+        <span class="price-wrapper">
+          <span class="price">Free</span>
+        </span>
+        <span class="price-wrapper">
+          <span class="label-base-price">$29.99</span>
+          <span class="label-discount">-50%</span>
+          <span class="price">$14.99</span>
+        </span>
+      `),
+    );
+
+    expect(await service.getDeals()).toMatchObject([
+      { old_price: '', new_price: 'Free', discount_percentage: '' },
+    ]);
+  });
+
   it('extracts original and current prices from modern markup', async () => {
     respondWith(
       listing(`
