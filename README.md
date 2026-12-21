@@ -53,7 +53,7 @@
 
 Technologies that I used to develop this REST API
 
-- [Node JS v16](https://nodejs.org/en/blog/release/v16.16.0)
+- [Node JS v22](https://nodejs.org/)
 - [Typescript v4](https://www.typescriptlang.org/docs/handbook/release-notes/typescript-4-0.html)
 - [Express v4](https://expressjs.com/en/api.html)
 - [Nest JS](https://docs.nestjs.com/)
@@ -70,7 +70,7 @@ Technologies that I used to develop this REST API
 
 ```bash
 $ node --version
-# v16.16.0
+# v22.x
 ```
 
 ## Installation
@@ -114,6 +114,73 @@ $ yarn run start:dev
 # production mode
 $ yarn run start:prod
 ```
+
+## Running with Docker
+
+### Docker Compose
+
+From the repository root, with Docker and Docker Compose installed:
+
+```bash
+docker compose up --build -d
+curl http://localhost:3000/health
+# {"status":"ok"}
+```
+
+The API is available at `http://localhost:3000`. View logs or stop it with:
+
+```bash
+docker compose logs -f api
+docker compose down
+```
+
+Configuration is optional: copy `.env.example` to `.env` and adjust `PORT` and
+`APP_URL`. `PORT` controls the host port; the container still listens on port 3000.
+`APP_URL` must be the public URL clients can reach, not the container name, because
+it is used to generate image links. For example:
+
+```bash
+PORT=8080 APP_URL=http://localhost:8080 docker compose up --build -d
+```
+
+For a public deployment, set `APP_URL` to the API's HTTPS domain.
+
+### Docker without Compose
+
+```bash
+docker build --pull -t game-deals-api .
+docker run --rm --init --name game-deals-api \
+  -p 3000:3000 \
+  -e APP_URL=http://localhost:3000 \
+  game-deals-api
+```
+
+The multi-stage image uses Node.js 22, runs as a non-root user, and includes only
+production dependencies and compiled application files. It checks `/health`
+automatically. Compose additionally uses a read-only filesystem and drops Linux
+capabilities. Local `.env` files, Git metadata, and `node_modules` are excluded
+from the build context; configuration is supplied at runtime.
+
+### Publishing release images
+
+The workflow in `.github/workflows/publish-image.yml` builds and pushes the
+production image to GitHub Container Registry whenever a GitHub release is
+**published**, including prereleases. It checks out the release tag and uses that
+exact tag as the image version, preserving any `v` prefix. For example, release
+`v1.2.3` publishes:
+
+```text
+ghcr.io/mohamedamgd/game-deals-api:v1.2.3
+```
+
+Commit the workflow and Docker files before creating the release, and make sure
+the release tag includes the Dockerfile. Authentication uses the repository's
+automatic `GITHUB_TOKEN` with `packages: write`; no additional registry secret is
+required. The release tag must be a valid Docker tag (for example `v1.2.3` or
+`v1.2.3-rc.1`, without `/` or `+`).
+
+Only the versioned image tag is published; there is no automatic `latest` tag.
+The workflow summary includes the published image name and digest.
 
 ## Deploying to Vercel
 

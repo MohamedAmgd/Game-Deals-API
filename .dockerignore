@@ -1,0 +1,10 @@
+# Only send the files needed to build the application.
+**
+!Dockerfile
+!package.json
+!package-lock.json
+!nest-cli.json
+!tsconfig.json
+!tsconfig.build.json
+!src/
+!src/**
