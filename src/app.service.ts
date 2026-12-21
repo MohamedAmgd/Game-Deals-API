@@ -1,136 +1,196 @@
 import { HttpService } from '@nestjs/axios';
 import {
   BadRequestException,
+  BadGatewayException,
   Injectable,
-  NotFoundException,
+  Logger,
+  ServiceUnavailableException,
 } from '@nestjs/common';
-import * as cheerio from 'cheerio';
 import { firstValueFrom } from 'rxjs';
-import * as https from 'https';
+import { parseGgDeals } from './gg-deals';
+import { mergeOffers, offerKey, pageSize } from './offers';
+import { ProviderClient, SourceResult } from './provider-client';
+import {
+  cheapShark,
+  epic,
+  freeSteamGames,
+  gamerPower,
+  gog,
+  steam,
+} from './providers';
 
 @Injectable()
 export class AppService {
-  constructor(private readonly httpService: HttpService) {}
+  private readonly logger = new Logger(AppService.name);
 
-  async getDeals(free?: boolean, page?: number, title?: string) {
-    const deals_url = this.getDealsUrl(free, page, title);
+  constructor(
+    private readonly sources: ProviderClient,
+    private readonly http: HttpService,
+  ) {}
 
-    const result = await firstValueFrom(this.httpService.get(deals_url)).catch(
-      (err) => {
-        console.log(`Error fetching deals from ${deals_url} reason: ${err}`);
-        throw new NotFoundException();
-      },
+  private cheapShark(free: boolean, page: number, title: string) {
+    return this.sources.get(
+      'CheapShark',
+      'https://www.cheapshark.com/api/1.0/deals',
+      free
+        ? { onSale: '1', upperPrice: '0', pageSize: '60', pageNumber: '0' }
+        : {
+            onSale: '1',
+            sortBy: 'DealRating',
+            pageSize: String(pageSize),
+            pageNumber: String(page - 1),
+            ...(title && { title }),
+          },
+      cheapShark,
     );
-    const $ = cheerio.load(result.data);
-    const deals_list_container = $('div[id="deals-list"]');
-    const deals_list = $('.list-items', deals_list_container).children();
-    const deals = [];
-    const no_results =
-      deals_list_container
-        .find('div[class="d-flex flex-column wrap_items list emptyProvider"]')
-        .text() != '';
-    if (no_results) {
-      return deals;
-    }
-    const cleanText = (text?: string) =>
-      (text || '').replace(/\s+/g, ' ').trim();
-    deals_list.each((_index, element) => {
-      const dealPriceWrapper = $(
-        '.deal-price-wrapper, .price-wrapper',
-        element,
-      ).first();
-      // Keep all price fields scoped to the same offer in current and older
-      // layouts, falling back to the listing only when it has no price wrapper.
-      const priceContainer = dealPriceWrapper.length
-        ? dealPriceWrapper
-        : $(element);
-      const priceText = (...selectors: string[]) => {
-        for (const selector of selectors) {
-          const selected = priceContainer.find(selector).first().clone();
-          selected
-            .find(
-              '.sr-only, .label-base-price, .base-price, .price-old, .label-discount, .discount, .label-code, .code, .label-fee',
-            )
-            .remove();
-          const text = cleanText(selected.text());
-          if (text) {
-            return text;
-          }
-        }
-        return '';
-      };
-
-      const name =
-        cleanText($('.game-info-title.title', element).first().text()) ||
-        cleanText($('.game-info-title-wrapper', element).text());
-      const old_price = priceText(
-        '.label-base-price',
-        '.base-price',
-        '.price-old',
-      );
-      const new_price = priceText(
-        '.game-price-new',
-        '.price:not(.label-base-price):not(.base-price):not(.price-old) .price-inner',
-        '.price:not(.label-base-price):not(.base-price):not(.price-old)',
-      );
-      const discount_percentage = priceText('.label-discount', '.discount');
-      const expiry_date = $('span[class="expiry label"]', element)
-        .find('time')
-        .text();
-
-      let image_url = $('a[class="main-image"]', element)
-        .find('img')
-        .attr('src');
-      if (image_url?.includes('data:')) {
-        image_url = $('a[class="main-image"]', element)
-          .find('img')
-          .attr('data-src');
-      }
-      const original_image_url = image_url?.replace('154x72', '308x144');
-      const vercelHost =
-        process.env.VERCEL_URL || process.env.VERCEL_PROJECT_PRODUCTION_URL;
-      const vercelUrl = vercelHost ? `https://${vercelHost}` : undefined;
-      const new_image_url = new URL(
-        process.env.APP_URL || vercelUrl || 'http://localhost:3000',
-      );
-      new_image_url.pathname = '/image';
-      new_image_url.searchParams.set('url', original_image_url || '');
-      image_url = new_image_url.toString();
-
-      const discount_url = $(
-        'a[class="d-flex flex-align-center flex-justify-center label-with-arrows action-btn-full-box action-btn cta-label-desktop with-arrows action-ext"]',
-        element,
-      ).attr('href');
-
-      const is_historical_low: boolean =
-        cleanText($('span[class="historical label"]', element).text()) ==
-        'Historical low';
-      deals.push({
-        name: name,
-        old_price: old_price,
-        new_price: new_price,
-        discount_percentage: discount_percentage,
-        expiry_date: cleanText(expiry_date),
-        image_url: image_url,
-        original_image_url: original_image_url,
-        discount_url: 'https://gg.deals'.concat(discount_url),
-        is_historical_low: is_historical_low,
-      });
-    });
-    return deals;
   }
-  getDealsUrl(free?: boolean, page?: number, title?: string): string {
-    let deals_url = 'https://gg.deals/deals/?minRating=1';
-    if (free) {
-      deals_url = deals_url.concat('&maxPrice=0');
+
+  private gog(free: boolean, page: number, title: string) {
+    return this.sources.get(
+      'GOG',
+      'https://catalog.gog.com/v1/catalog',
+      {
+        countryCode: 'US',
+        currencyCode: 'USD',
+        locale: 'en-US',
+        discounted: 'eq:true',
+        productType: 'in:game',
+        ...(free
+          ? { price: 'between:0,0' }
+          : {
+              order: 'desc:trending',
+              ...(title && { query: `like:${title}` }),
+            }),
+        limit: String(pageSize),
+        page: String(free ? 1 : page),
+      },
+      gog,
+    );
+  }
+
+  private giveaways() {
+    return [
+      this.sources.get(
+        'Epic',
+        'https://store-site-backend-static.ak.epicgames.com/freeGamesPromotions',
+        { locale: 'en-US', country: 'US', allowCountries: 'US' },
+        epic,
+      ),
+      this.sources.get(
+        'GamerPower',
+        'https://www.gamerpower.com/api/giveaways',
+        { platform: 'pc', type: 'game', 'sort-by': 'date' },
+        gamerPower,
+      ),
+      this.sources.get(
+        'FreeSteamGames.now',
+        'https://www.freesteamgames.now/api/catalog',
+        {},
+        freeSteamGames,
+        600_000,
+      ),
+    ];
+  }
+
+  private async general(page: number, title: string): Promise<SourceResult[]> {
+    // Keep the primary ranking and page boundaries intact while it is healthy.
+    const primary = await this.cheapShark(false, page, title);
+    if (primary.state === 'ok') return [primary];
+    const backups = [this.gog(false, page, title)];
+    if (page === 1) {
+      backups.push(
+        this.sources.get(
+          'Steam',
+          'https://store.steampowered.com/api/featuredcategories',
+          { cc: 'US', l: 'english' },
+          steam,
+        ),
+        ...this.giveaways(),
+      );
     }
-    if (page) {
-      deals_url = deals_url.concat(`&page=${page}`);
+    if (process.env.ENABLE_GG_DEALS === 'true') {
+      backups.push(
+        this.sources.get(
+          'GG.deals',
+          'https://gg.deals/deals/',
+          { minRating: '1', page: String(page), ...(title && { title }) },
+          parseGgDeals,
+        ),
+      );
     }
-    if (title) {
-      deals_url = deals_url.concat(`&title=${title}`);
+    const results = await Promise.all(backups);
+    return [...results, primary];
+  }
+
+  async getDeals(free = false, page = 1, title = '') {
+    const results = free
+      ? await Promise.all([
+          ...this.giveaways(),
+          this.gog(true, 1, ''),
+          this.cheapShark(true, 1, ''),
+        ])
+      : await this.general(page, title);
+    const unavailable = results
+      .filter((r) => r.state === 'unavailable')
+      .map((r) => r.provider);
+    const stale = results
+      .filter((r) => r.state === 'stale')
+      .map((r) => r.provider);
+    // Store deadlines take precedence, then actual prices, then estimated worth.
+    const ordered = [...results].sort(
+      (a, b) =>
+        Number(a.state === 'stale') - Number(b.state === 'stale') ||
+        Number(a.provider === 'GamerPower') -
+          Number(b.provider === 'GamerPower'),
+    );
+    const exclusions = results.find((r) => r.excludedKeys)?.excludedKeys;
+    const merged = mergeOffers(
+      ordered.flatMap((r) => {
+        if (!exclusions || !['CheapShark', 'GamerPower'].includes(r.provider))
+          return r.offers;
+        return r.offers.filter(
+          (item) =>
+            item.new_price !== 'Free' ||
+            !exclusions.has(offerKey(item.store, item.name)),
+        );
+      }),
+      free,
+      title,
+    );
+    if (!results.some((r) => r.state === 'ok') && !merged.length) {
+      this.logger.error({
+        event: 'all_providers_failed',
+        free,
+        page,
+        unavailable,
+        stale,
+      });
+      throw new ServiceUnavailableException('Deal providers unavailable');
     }
-    return deals_url;
+    const offset = free ? (page - 1) * pageSize : 0;
+    const deals = merged.slice(offset, offset + pageSize).map((item) => {
+      const deal = { ...item };
+      delete deal.store;
+      return deal;
+    });
+    if (unavailable.length || stale.length) {
+      this.logger.warn({
+        event: 'partial_deals',
+        free,
+        page,
+        count: deals.length,
+        unavailable,
+        stale,
+      });
+    }
+    return {
+      deals,
+      unavailable,
+      stale,
+      usedGamerPower: results.some(
+        (r) => r.provider === 'GamerPower' && r.offers.length > 0,
+      ),
+    };
   }
 
   async getImage(url: string) {
@@ -140,28 +200,27 @@ export class AppService {
     } catch {
       throw new BadRequestException('Invalid image URL');
     }
-
     if (
-      imageUrl.protocol !== 'https:' ||
-      imageUrl.hostname !== 'img.gg.deals'
+      imageUrl.origin !== 'https://img.gg.deals' ||
+      imageUrl.username ||
+      imageUrl.password
     ) {
       throw new BadRequestException('Only img.gg.deals images are allowed');
     }
-
-    const imageRequestAgent = new https.Agent({
-      host: '167.99.223.123',
-      port: 443,
-      servername: 'img.gg.deals',
-    });
     const result = await firstValueFrom(
-      this.httpService.get(imageUrl.toString(), {
+      this.http.get(imageUrl.toString(), {
         responseType: 'arraybuffer',
-        httpsAgent: imageRequestAgent,
         maxContentLength: 10 * 1024 * 1024,
+        signal: AbortSignal.timeout(4000),
       }),
     ).catch((err) => {
-      console.log(`Error fetching image from ${url} reason: ${err}`);
-      throw new NotFoundException();
+      this.logger.warn({
+        event: 'image_failed',
+        provider: 'GG.deals',
+        status: err?.response?.status,
+        code: err?.code,
+      });
+      throw new BadGatewayException('Image provider unavailable');
     });
     const contentType = result.headers['content-type'];
     return {

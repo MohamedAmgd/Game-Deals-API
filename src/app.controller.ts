@@ -1,5 +1,10 @@
-import { CacheInterceptor } from '@nestjs/cache-manager';
-import { Controller, Get, Query, Res, UseInterceptors } from '@nestjs/common';
+import {
+  BadRequestException,
+  Controller,
+  Get,
+  Query,
+  Res,
+} from '@nestjs/common';
 import { Response } from 'express';
 import { AppService } from './app.service';
 
@@ -13,13 +18,38 @@ export class AppController {
   }
 
   @Get()
-  @UseInterceptors(CacheInterceptor)
-  getDeals(
-    @Query('free') free?: boolean,
-    @Query('page') page?: number,
-    @Query('title') title?: string,
+  async getDeals(
+    @Res({ passthrough: true }) res: Response,
+    @Query('free') free = 'false',
+    @Query('page') page = '1',
+    @Query('title') title = '',
   ) {
-    return this.appService.getDeals(free, page, title);
+    if (!['true', 'false', '1', '0'].includes(free)) {
+      throw new BadRequestException('free must be true, false, 1 or 0');
+    }
+    if (typeof page !== 'string' || !/^[1-9]\d{0,5}$/.test(page)) {
+      throw new BadRequestException('page must be between 1 and 999999');
+    }
+    if (typeof title !== 'string' || title.length > 150) {
+      throw new BadRequestException(
+        'title must be a string of up to 150 characters',
+      );
+    }
+    const { deals, unavailable, stale, usedGamerPower } =
+      await this.appService.getDeals(
+        free === 'true' || free === '1',
+        Number(page),
+        title.trim(),
+      );
+    if (unavailable.length)
+      res.setHeader('X-Deals-Unavailable', unavailable.join(', '));
+    if (stale.length) res.setHeader('X-Deals-Stale', stale.join(', '));
+    if (usedGamerPower)
+      res.setHeader(
+        'Link',
+        '<https://www.gamerpower.com/>; rel="author"; title="GamerPower"',
+      );
+    return deals;
   }
 
   // Endpoint to proxy deals' images

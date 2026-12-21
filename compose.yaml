@@ -8,6 +8,7 @@ services:
     environment:
       NODE_ENV: production
       PORT: "3000"
+      ENABLE_GG_DEALS: "${ENABLE_GG_DEALS:-false}"
       APP_URL: "${APP_URL:-http://localhost:3000}"
     init: true
     restart: unless-stopped
